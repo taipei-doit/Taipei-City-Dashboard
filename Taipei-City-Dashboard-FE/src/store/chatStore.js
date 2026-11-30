@@ -64,14 +64,18 @@ export const useChatStore = defineStore("chat", () => {
 
 	const themeDashboardKeys = ["taipei", "metrotaipei"];
 
-	const isOnThemeDashboard = (component, dashMap) =>
-		themeDashboardKeys.some((key) =>
-			(Array.isArray(dashMap?.[key]) ? dashMap[key] : []).some((dash) =>
-				(Array.isArray(dash?.components) ? dash.components : []).includes(
-					component?.id,
-				),
+	// 回傳清冊的 city 必須出現在同一個城市的主題儀表板。台北組件只看台北主題，雙北組件只看雙北主題。
+	const isOnThemeDashboard = (component, dashMap) => {
+		const city = component?.city;
+		if (!themeDashboardKeys.includes(city)) return false;
+
+		const dashboards = Array.isArray(dashMap?.[city]) ? dashMap[city] : [];
+		return dashboards.some((dash) =>
+			(Array.isArray(dash?.components) ? dash.components : []).includes(
+				component.id,
 			),
 		);
+	};
 
 	const keepThemeDashboardComponents = (compList, dashMap) => {
 		if (!Array.isArray(compList)) return [];
