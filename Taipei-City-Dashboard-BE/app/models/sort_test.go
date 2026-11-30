@@ -150,7 +150,7 @@ func TestModelSortQueries(t *testing.T) {
 				}
 			},
 			query: func(sort, order string) error {
-				_, _, _, err := GetAllComponents("taipei", 10, 2, sort, order, "", "", "", "", "")
+				_, _, _, err := GetAllComponents("taipei", 10, 2, sort, order, "", "", "", "", "", false)
 				return err
 			},
 		},
@@ -236,7 +236,7 @@ func TestModelSortQueries(t *testing.T) {
 
 func TestComponentSortKeepsExistingAllowlist(t *testing.T) {
 	queries := captureSortQueries(t)
-	_, _, _, err := GetAllComponents("taipei", 0, 0, "updated_at", "desc", "", "", "", "", "")
+	_, _, _, err := GetAllComponents("taipei", 0, 0, "updated_at", "desc", "", "", "", "", "", false)
 	if err != nil || len(*queries) == 0 {
 		t.Fatalf("unsupported component sort must retain its ignored behavior: %v", err)
 	}
