@@ -101,10 +101,16 @@ VECTOR_DATA_PATH=./data
 		qc.use_case
 	FROM query_charts qc
 	INNER JOIN components c ON qc.index = c.index
-	where c.id in (select distinct unnest(components) from dashboards d where id
-	in (select distinct dashboard_id from dashboard_groups dg where group_id in (
-		select id from "groups" g where is_personal is false and name in ('taipei', 'metrotaipei')
-	)))
+	WHERE c.id IN (
+		SELECT DISTINCT component_id
+		FROM dashboards d
+		INNER JOIN dashboard_groups dg ON dg.dashboard_id = d.id
+		INNER JOIN groups g ON g.id = dg.group_id
+		CROSS JOIN LATERAL unnest(d.components) AS component_id
+		WHERE g.is_personal IS FALSE
+		  AND g.name IN ('taipei', 'metrotaipei')
+		  AND g.name = qc.city
+	)
 ```
 
 ### 輸出資料（Qdrant）

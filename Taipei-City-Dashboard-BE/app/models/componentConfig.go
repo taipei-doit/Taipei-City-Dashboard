@@ -125,13 +125,23 @@ func publicDashboardComponentSubquery() *gorm.DB {
 	return DBManager.Table("dashboards").Select("DISTINCT unnest(components)").Where("id IN (?)", subQueryDashboards)
 }
 
-// GetPublicComponentsForQdrant fetches query_charts and components shown to non-admin component search.
-// The public group, personal dashboards, and other groups are excluded. This data rebuilds the Qdrant vector index.
+// GetPublicComponentsForQdrant fetches query_chart rows placed on a theme dashboard of that same city.
+// A taipei row counts only when the component is on a taipei theme; a metrotaipei row counts only on a metrotaipei theme.
+// Existing as a city component without being added to a theme is not enough. This data rebuilds the Qdrant vector index.
 func GetPublicComponentsForQdrant() (results []QuertChartAndConponentForQdrant, err error) {
     err = DBManager.Table("query_charts as qc").
         Select("c.id, qc.index, c.name, qc.city, qc.long_desc, qc.use_case").
         Joins("INNER JOIN components c ON qc.index = c.index").
-        Where("c.id IN (?)", publicDashboardComponentSubquery()).
+        Where(`c.id IN (
+			SELECT DISTINCT component_id
+			FROM dashboards d
+			INNER JOIN dashboard_groups dg ON dg.dashboard_id = d.id
+			INNER JOIN groups g ON g.id = dg.group_id
+			CROSS JOIN LATERAL unnest(d.components) AS component_id
+			WHERE g.is_personal IS FALSE
+			  AND g.name IN ('taipei', 'metrotaipei')
+			  AND g.name = qc.city
+		)`).
         Scan(&results).Error
 
     if err != nil {

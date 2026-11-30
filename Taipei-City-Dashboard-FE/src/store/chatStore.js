@@ -62,27 +62,6 @@ export const useChatStore = defineStore("chat", () => {
 		}
 	};
 
-	const themeDashboardKeys = ["taipei", "metrotaipei"];
-
-	// 回傳清冊的 city 必須出現在同一個城市的主題儀表板。台北組件只看台北主題，雙北組件只看雙北主題。
-	const isOnThemeDashboard = (component, dashMap) => {
-		const city = component?.city;
-		if (!themeDashboardKeys.includes(city)) return false;
-
-		const dashboards = Array.isArray(dashMap?.[city]) ? dashMap[city] : [];
-		return dashboards.some((dash) =>
-			(Array.isArray(dash?.components) ? dash.components : []).includes(
-				component.id,
-			),
-		);
-	};
-
-	const keepThemeDashboardComponents = (compList, dashMap) => {
-		if (!Array.isArray(compList)) return [];
-		if (!dashMap) return compList;
-		return compList.filter((item) => isOnThemeDashboard(item, dashMap));
-	};
-
 	const applyDashboardMap = (compList, dashMap) => {
 		if (!dashMap || !Array.isArray(compList)) return;
 
@@ -124,15 +103,6 @@ export const useChatStore = defineStore("chat", () => {
 		try {
 			const dashboards = await http.get(`/dashboard/`);
 			const dashMap = dashboards.data.data;
-			chatData.value = chatData.value.flatMap((msg) => {
-				if (!msg.relations?.length) return [msg];
-				const relations = keepThemeDashboardComponents(
-					msg.relations,
-					dashMap,
-				);
-				if (!relations.length) return [];
-				return [{ ...msg, relations }];
-			});
 			applyDashboardMap(
 				chatData.value.flatMap((msg) => msg.relations || []),
 				dashMap,
@@ -280,11 +250,9 @@ export const useChatStore = defineStore("chat", () => {
 					Array.isArray(decoded.value) &&
 					decoded.value.length > 0
 				) {
-					const relations = keepThemeDashboardComponents(
-						[...decoded.value].sort((a, b) => b.score - a.score),
-						dashMap,
+					const relations = [...decoded.value].sort(
+						(a, b) => b.score - a.score,
 					);
-					if (!relations.length) return;
 					components.push(...relations);
 					addChatData({
 						role: "bot",
@@ -354,10 +322,9 @@ export const useChatStore = defineStore("chat", () => {
 			if (!stillCurrent()) return null;
 
 			const dashMap = dashboards.data.data;
-			const compList = keepThemeDashboardComponents(
-				response.data.data,
-				dashMap,
-			);
+			const compList = Array.isArray(response.data.data)
+				? response.data.data
+				: [];
 
 			applyDashboardMap(compList, dashMap);
 
