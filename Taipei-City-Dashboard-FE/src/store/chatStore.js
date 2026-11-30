@@ -62,8 +62,25 @@ export const useChatStore = defineStore("chat", () => {
 		}
 	};
 
+	const themeDashboardKeys = ["taipei", "metrotaipei"];
+
+	const isOnThemeDashboard = (component, dashMap) =>
+		themeDashboardKeys.some((key) =>
+			(Array.isArray(dashMap?.[key]) ? dashMap[key] : []).some((dash) =>
+				(Array.isArray(dash?.components) ? dash.components : []).includes(
+					component?.id,
+				),
+			),
+		);
+
+	const keepThemeDashboardComponents = (compList, dashMap) => {
+		if (!Array.isArray(compList)) return [];
+		if (!dashMap) return compList;
+		return compList.filter((item) => isOnThemeDashboard(item, dashMap));
+	};
+
 	const applyDashboardMap = (compList, dashMap) => {
-		if (!dashMap) return;
+		if (!dashMap || !Array.isArray(compList)) return;
 
 		compList.forEach((comp) => {
 			const matched = [];
@@ -98,21 +115,27 @@ export const useChatStore = defineStore("chat", () => {
 		});
 	};
 
-	const mapComponentsToDashboards = async (compList) => {
-		if (!compList?.length) return;
-
-		try {
-			const dashboards = await http.get(`/dashboard/`);
-			applyDashboardMap(compList, dashboards.data.data);
-		} catch (error) {
-			console.error("mapComponentsToDashboards error:", error);
-		}
-	};
-
 	// 初始化時重建 compToDashIndexMap
 	const rebuildCompToDashIndexMap = async () => {
-		const allComps = savedChatData.flatMap((msg) => msg.relations || []);
-		await mapComponentsToDashboards(allComps);
+		try {
+			const dashboards = await http.get(`/dashboard/`);
+			const dashMap = dashboards.data.data;
+			chatData.value = chatData.value.flatMap((msg) => {
+				if (!msg.relations?.length) return [msg];
+				const relations = keepThemeDashboardComponents(
+					msg.relations,
+					dashMap,
+				);
+				if (!relations.length) return [];
+				return [{ ...msg, relations }];
+			});
+			applyDashboardMap(
+				chatData.value.flatMap((msg) => msg.relations || []),
+				dashMap,
+			);
+		} catch (error) {
+			console.error("rebuildCompToDashIndexMap error:", error);
+		}
 	};
 
 	// 有舊資料才重建
@@ -208,6 +231,13 @@ export const useChatStore = defineStore("chat", () => {
 
 			chatData.value = [...defaultChatData];
 			const components = [];
+			let dashMap = null;
+			try {
+				const dashboards = await http.get(`/dashboard/`);
+				dashMap = dashboards.data.data;
+			} catch (error) {
+				console.error("getChatSessionDetail dashboards error:", error);
+			}
 
 			logs.forEach((item) => {
 				if (item.question) {
@@ -246,9 +276,11 @@ export const useChatStore = defineStore("chat", () => {
 					Array.isArray(decoded.value) &&
 					decoded.value.length > 0
 				) {
-					const relations = [...decoded.value].sort(
-						(a, b) => b.score - a.score,
+					const relations = keepThemeDashboardComponents(
+						[...decoded.value].sort((a, b) => b.score - a.score),
+						dashMap,
 					);
+					if (!relations.length) return;
 					components.push(...relations);
 					addChatData({
 						role: "bot",
@@ -260,8 +292,8 @@ export const useChatStore = defineStore("chat", () => {
 				}
 			});
 
-			if (components.length > 0) {
-				await mapComponentsToDashboards(components);
+			if (components.length > 0 && dashMap) {
+				applyDashboardMap(components, dashMap);
 			}
 		} catch (error) {
 			console.error("getChatSessionDetail error:", error);
@@ -317,13 +349,16 @@ export const useChatStore = defineStore("chat", () => {
 			const dashboards = await http.get(`/dashboard/`);
 			if (!stillCurrent()) return null;
 
-			const compList = response.data.data;
 			const dashMap = dashboards.data.data;
+			const compList = keepThemeDashboardComponents(
+				response.data.data,
+				dashMap,
+			);
 
 			applyDashboardMap(compList, dashMap);
 
-			if (response.data?.data?.length > 0) {
-				recommendComponents.value = response.data.data;
+			if (compList.length > 0) {
+				recommendComponents.value = compList;
 			}
 
 			// 去除重複項目存到 result
