@@ -117,23 +117,21 @@ type QuertChartAndConponentForQdrant struct {
 
 /* ----- Handlers ----- */
 
-// GetPublicComponentsForQdrant fetches all query_charts and components that are part of a public (non-personal) dashboard.
-// This data is used to rebuild the Qdrant vector index.
+// publicDashboardComponentSubquery returns component ids that appear on the taipei or metrotaipei dashboards.
+// This is the same set the component search shows to non-admin users.
+func publicDashboardComponentSubquery() *gorm.DB {
+	subQueryGroups := DBManager.Table("groups").Select("id").Where("is_personal IS FALSE AND name IN ?", []string{"taipei", "metrotaipei"})
+	subQueryDashboards := DBManager.Table("dashboard_groups").Select("dashboard_id").Where("group_id IN (?)", subQueryGroups)
+	return DBManager.Table("dashboards").Select("DISTINCT unnest(components)").Where("id IN (?)", subQueryDashboards)
+}
+
+// GetPublicComponentsForQdrant fetches query_charts and components shown to non-admin component search.
+// The public group, personal dashboards, and other groups are excluded. This data rebuilds the Qdrant vector index.
 func GetPublicComponentsForQdrant() (results []QuertChartAndConponentForQdrant, err error) {
-    // subQueryGroups := SELECT DISTINCT id FROM "groups" g WHERE is_personal IS FALSE
-    subQueryGroups := DBManager.Table("groups").Select("id").Where("is_personal IS FALSE")
-
-    // subQueryDashboards := SELECT DISTINCT dashboard_id FROM dashboard_groups dg WHERE group_id IN (subQueryGroups)
-    subQueryDashboards := DBManager.Table("dashboard_groups").Select("dashboard_id").Where("group_id IN (?)", subQueryGroups)
-
-    // subQueryComponents := SELECT DISTINCT unnest(components) FROM dashboards d WHERE id IN (subQueryDashboards)
-    subQueryComponents := DBManager.Table("dashboards").Select("DISTINCT unnest(components)").Where("id IN (?)", subQueryDashboards)
-
-    // Final Query
     err = DBManager.Table("query_charts as qc").
         Select("c.id, qc.index, c.name, qc.city, qc.long_desc, qc.use_case").
         Joins("INNER JOIN components c ON qc.index = c.index").
-        Where("c.id IN (?)", subQueryComponents).
+        Where("c.id IN (?)", publicDashboardComponentSubquery()).
         Scan(&results).Error
 
     if err != nil {
@@ -163,7 +161,7 @@ func createTempComponentDB() *gorm.DB {
 	return query
 }
 
-func GetAllComponents(city string, pageSize int, pageNum int, sort string, order string, filterBy string, filterMode string, filterValue string, searchByIndex string, searchByName string) (components []CityComponent, totalComponents int64, resultNum int64, err error) {
+func GetAllComponents(city string, pageSize int, pageNum int, sort string, order string, filterBy string, filterMode string, filterValue string, searchByIndex string, searchByName string, publicOnly bool) (components []CityComponent, totalComponents int64, resultNum int64, err error) {
 	componentsColumn := []string{"id","index","name"}
 	queryChartsColumn := []string{"update_freq","source","short_desc","long_desc","use_case","links","contributors","query_type"}
 	allColumns := append(componentsColumn, queryChartsColumn...)
@@ -181,6 +179,11 @@ func GetAllComponents(city string, pageSize int, pageNum int, sort string, order
 	}
 
 	tempDB := createTempComponentDB()
+
+	// Non-admins only see components placed on the taipei and metrotaipei dashboards.
+	if publicOnly {
+		tempDB = tempDB.Where("components.id IN (?)", publicDashboardComponentSubquery())
+	}
 
 	// Count the total amount of components
 	tempDB.Count(&totalComponents)

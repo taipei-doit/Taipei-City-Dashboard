@@ -10,13 +10,15 @@ import (
 
 	"TaipeiCityDashboardBE/app/models"
 	"TaipeiCityDashboardBE/app/services"
+	"TaipeiCityDashboardBE/app/util"
 	"TaipeiCityDashboardBE/logs"
 
 	"github.com/gin-gonic/gin"
 )
 
 /*
-GetAllComponents retrieves all public components from the database.
+GetAllComponents retrieves components from the database.
+Non-admin callers only receive components placed on the taipei and metrotaipei dashboards.
 GET /api/v1/component
 
 | Param         | Description                                         | Value                        | Default |
@@ -81,7 +83,8 @@ func GetAllComponents(c *gin.Context) {
 		return
 	}
 
-	cityComponents, totalComponents, resultNum, err := models.GetAllComponents(query.City, query.PageSize, query.PageNum, query.Sort, query.Order, query.FilterBy, query.FilterMode, query.FilterValue, query.SearchByIndex, query.SearchByName)
+	_, _, isAdmin, _, _ := util.GetUserInfoFromContext(c)
+	cityComponents, totalComponents, resultNum, err := models.GetAllComponents(query.City, query.PageSize, query.PageNum, query.Sort, query.Order, query.FilterBy, query.FilterMode, query.FilterValue, query.SearchByIndex, query.SearchByName, !isAdmin)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": err.Error()})
 		return

@@ -887,20 +887,10 @@ export const useContentStore = defineStore("content", {
 		/* /component methods */
 		// 1. Search through all the components (used in /component)
 		async getAllComponents(params) {
-			const authStore = useAuthStore();
-			const [response, publicComponentID] = await Promise.all([
-				http.get(`/component/`, { params }),
-				this.getPublicComponents(params),
-			]);
+			const response = await http.get(`/component/`, { params });
+			const data = response.data.data || [];
 
-			// 先依權限決定資料來源(一般使用者只能看到公共儀表板組件)
-			let data = response.data.data || [];
-
-			if (!authStore.user.is_admin) {
-				data = data.filter((item) => publicComponentID.has(item.id));
-			}
-
-			// 排序 + 去重（metrotaipei 排後）
+			// 排序 + 去重（metrotaipei 排後）。非管理員的公開儀表板過濾由後端處理。
 			this.components = [
 				...new Map(
 					data
@@ -910,21 +900,6 @@ export const useContentStore = defineStore("content", {
 			];
 
 			this.loading = false;
-		},
-		// 1.1 Get Public Components
-		async getPublicComponents(params) {
-			const filterRawData = await http.get(`/dashboard/`, { params });
-
-			const publicComponentID = new Set();
-
-			[
-				...(filterRawData.data.data.metrotaipei || []),
-				...(filterRawData.data.data.taipei || []),
-			].forEach((item) => {
-				item.components?.forEach((id) => publicComponentID.add(id));
-			});
-
-			return publicComponentID;
 		},
 		// 2. Get the info of a single component (used in /component/:index)
 		async getCurrentComponentData(index, city) {
