@@ -2,6 +2,12 @@
 <script setup>
 import { ref, computed } from "vue";
 import VueApexCharts from "vue3-apexcharts";
+import {
+	alignVerticalAxisTitles,
+	formatValueWithUnit,
+	horizontalAxisTitle,
+	verticalAxisTitle,
+} from "../utilities/chartUnits";
 
 const props = defineProps([
 	"chart_config",
@@ -68,8 +74,10 @@ const chartOptions = ref({
 				w.globals.labels[dataPointIndex] +
 				"</h6>" +
 				"<span>" +
-				series[seriesIndex][dataPointIndex] +
-				` ${props.chart_config.unit}` +
+				formatValueWithUnit(
+					series[seriesIndex][dataPointIndex],
+					props.chart_config.unit,
+				) +
 				"</span>" +
 				"</div>"
 			);
@@ -86,6 +94,10 @@ const chartOptions = ref({
 		labels: {
 			show: false,
 		},
+		title: {
+			...horizontalAxisTitle(props.chart_config.unit, "x", true),
+			offsetY: -12,
+		},
 		type: "category",
 	},
 	yaxis: {
@@ -94,6 +106,7 @@ const chartOptions = ref({
 				return value.length > 7 ? value.slice(0, 6) + "..." : value;
 			},
 		},
+		title: verticalAxisTitle(props.chart_config.unit, "y"),
 	},
 });
 
@@ -148,6 +161,8 @@ function handleDataSelection(_e, _chartContext, config) {
       type="bar"
       :options="chartOptions"
       :series="series"
+      @mounted="alignVerticalAxisTitles"
+      @updated="alignVerticalAxisTitles"
       @data-point-selection="handleDataSelection"
     />
   </div>

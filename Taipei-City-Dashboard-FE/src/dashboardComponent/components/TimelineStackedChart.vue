@@ -1,11 +1,33 @@
 <!-- Developed by Taipei Urban Intelligence Center 2023-2024-->
 
 <script setup>
-import { ref, watch } from "vue";
+import { ref, watch, inject, computed } from "vue";
 // import { MapConfig, MapFilter } from "../utilities/componentConfig";
 import VueApexCharts from "vue3-apexcharts";
+import {
+	formatValueWithUnit,
+	alignVerticalAxisTitles,
+	horizontalAxisTitle,
+	verticalAxisTitle,
+} from "../utilities/chartUnits";
+import { withAxisRange } from "../utilities/dataTimeframe";
 
 const props = defineProps(["chart_config", "activeChart", "series"]);
+const componentAxisRange = inject(
+	"componentAxisRange",
+	computed(() => null),
+);
+
+function datetimeXaxis(xaxis) {
+	return withAxisRange(
+		{
+			...xaxis,
+			type: "datetime",
+			labels: { datetimeUTC: false, offsetY: -4 },
+		},
+		componentAxisRange.value,
+	);
+}
 
 // const emits = defineEmits([
 // 	"filterByParam",
@@ -63,8 +85,10 @@ const chartOptions = ref({
 				` - ${w.globals.seriesNames[seriesIndex]}` +
 				"</h6>" +
 				"<span>" +
-				series[seriesIndex][dataPointIndex] +
-				` ${props.chart_config.unit}` +
+				formatValueWithUnit(
+					series[seriesIndex][dataPointIndex],
+					props.chart_config.unit,
+				) +
 				"</span>" +
 				"</div>"
 			);
@@ -82,15 +106,18 @@ const chartOptions = ref({
 			show: false,
 		},
 		labels: {
+			offsetY: -4,
 			datetimeUTC: false,
 		},
 		tooltip: {
 			enabled: false,
 		},
+		title: horizontalAxisTitle(props.chart_config.unit, "x"),
 		type: "datetime",
 	},
 	yaxis: {
 		min: 0,
+		title: verticalAxisTitle(props.chart_config.unit, "y", true),
 	},
 });
 
@@ -99,21 +126,12 @@ function parseTime(time) {
 }
 
 watch(
-	() => props.series,
-	(newVal) => {
-		localSeries.value = JSON.parse(JSON.stringify(newVal || []));
-
-		const timestamps =
-			newVal?.[0]?.data?.map((p) => new Date(p.x).getTime()) || [];
-		if (timestamps.length < 2) return;
-
+	() => [props.series, componentAxisRange.value],
+	() => {
+		localSeries.value = JSON.parse(JSON.stringify(props.series || []));
 		chartOptions.value = {
 			...chartOptions.value,
-			xaxis: {
-				...chartOptions.value.xaxis,
-				type: "datetime",
-				labels: { datetimeUTC: false },
-			},
+			xaxis: datetimeXaxis(chartOptions.value.xaxis),
 		};
 	},
 	{ deep: true, immediate: true },
@@ -128,6 +146,8 @@ watch(
       type="area"
       :options="chartOptions"
       :series="localSeries"
+      @mounted="alignVerticalAxisTitles"
+      @updated="alignVerticalAxisTitles"
     />
   </div>
 </template>

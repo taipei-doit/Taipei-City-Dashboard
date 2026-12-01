@@ -4,7 +4,7 @@
 <!-- NOT PRODUCTION READY -->
 
 <script setup>
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useAdminStore } from "../../../store/adminStore";
 import { useDialogStore } from "../../../store/dialogStore";
 import http from "../../../router/axios";
@@ -90,6 +90,20 @@ async function handleSubmit() {
 		);
 		return;
 	}
+	if (timeRangeSelection.value === "custom") {
+		const { time_from, time_to } = params.value;
+		if (
+			!dateOnlyPattern.test(time_from) ||
+			!dateOnlyPattern.test(time_to)
+		) {
+			dialogStore.showNotification("fail", "請填寫自訂資料區間的起訖日期");
+			return;
+		}
+		if (time_from > time_to) {
+			dialogStore.showNotification("fail", "起始日不可晚於結束日");
+			return;
+		}
+	}
 	try {
 		const createRes = await http.post(`/component/`, params.value);
 		const getRes = await http.get(`/component/${createRes.data.data.id}`);
@@ -113,6 +127,38 @@ function isShowTimeToBlock(time_to) {
 		return true;
 	}
 }
+
+const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
+
+function formatLocalDate(date) {
+	const year = date.getFullYear();
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	return `${year}-${month}-${day}`;
+}
+
+const timeRangeSelection = computed({
+	get() {
+		return dateOnlyPattern.test(params.value.time_from)
+			? "custom"
+			: params.value.time_from;
+	},
+	set(value) {
+		if (value === "custom") {
+			const today = formatLocalDate(new Date());
+			params.value.time_from = today;
+			params.value.time_to = today;
+			return;
+		}
+		if (
+			dateOnlyPattern.test(params.value.time_from) ||
+			!isShowTimeToBlock(value)
+		) {
+			params.value.time_to = null;
+		}
+		params.value.time_from = value;
+	},
+});
 </script>
 
 <template>
@@ -195,9 +241,15 @@ function isShowTimeToBlock(time_to) {
               </select>
             </div>
             <label>資料區間</label>
-            <div class="time-block">
+            <div
+              :class="
+                timeRangeSelection === 'custom'
+                  ? 'custom-time-block'
+                  : 'time-block'
+              "
+            >
               <select
-                v-model="params.time_from"
+                v-model="timeRangeSelection"
                 required
               >
                 <option value="day_ago">
@@ -236,10 +288,27 @@ function isShowTimeToBlock(time_to) {
                 <option value="current">
                   即時資料
                 </option>
+                <option value="custom">
+                  自訂
+                </option>
               </select>
-              <span v-show="isShowTimeToBlock(params.time_from)">～</span>
+              <template v-if="timeRangeSelection === 'custom'">
+                <input
+                  v-model="params.time_from"
+                  type="date"
+                  required
+                >
+                <span class="time-separator">至</span>
+                <input
+                  v-model="params.time_to"
+                  type="date"
+                  :min="params.time_from"
+                  required
+                >
+              </template>
+              <span v-show="timeRangeSelection !== 'custom' && isShowTimeToBlock(params.time_from)">～</span>
               <select
-                v-show="isShowTimeToBlock(params.time_from)"
+                v-show="timeRangeSelection !== 'custom' && isShowTimeToBlock(params.time_from)"
                 v-model="params.time_to"
                 required
               >
@@ -594,5 +663,27 @@ function isShowTimeToBlock(time_to) {
 	select {
 		width: 100px;
 	}
+}
+.custom-time-block {
+	display: grid;
+	grid-template-columns: 1fr 2rem 1fr;
+	column-gap: 0.5rem;
+	row-gap: 0.5rem;
+	align-items: center;
+
+	select {
+		grid-column: 1 / -1;
+		width: 100%;
+	}
+
+	input[type="date"]::-webkit-calendar-picker-indicator {
+		filter: invert(1);
+		cursor: pointer;
+	}
+}
+.time-separator {
+	display: flex;
+	align-items: center;
+	justify-content: center;
 }
 </style>

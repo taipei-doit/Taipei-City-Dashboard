@@ -2,17 +2,23 @@
 package controllers
 
 import (
+	"encoding/json"
+	"html"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"TaipeiCityDashboardBE/app/models"
 	"TaipeiCityDashboardBE/app/services"
+	"TaipeiCityDashboardBE/app/util"
+	"TaipeiCityDashboardBE/logs"
 
 	"github.com/gin-gonic/gin"
 )
 
 /*
-GetAllComponents retrieves all public components from the database.
+GetAllComponents retrieves components from the database.
+Non-admin callers only receive components placed on the taipei and metrotaipei dashboards.
 GET /api/v1/component
 
 | Param         | Description                                         | Value                        | Default |
@@ -77,7 +83,8 @@ func GetAllComponents(c *gin.Context) {
 		return
 	}
 
-	cityComponents, totalComponents, resultNum, err := models.GetAllComponents(query.City, query.PageSize, query.PageNum, query.Sort, query.Order, query.FilterBy, query.FilterMode, query.FilterValue, query.SearchByIndex, query.SearchByName)
+	_, _, isAdmin, _, _ := util.GetUserInfoFromContext(c)
+	cityComponents, totalComponents, resultNum, err := models.GetAllComponents(query.City, query.PageSize, query.PageNum, query.Sort, query.Order, query.FilterBy, query.FilterMode, query.FilterValue, query.SearchByIndex, query.SearchByName, !isAdmin)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"status": "error", "message": err.Error()})
 		return
@@ -213,19 +220,23 @@ func UpdateComponentChartConfig(c *gin.Context) {
 		return
 	}
 
-	// 1.1 Get the city name from the URL
-	city := c.Param("city")
-	if !(city == "taipei" || city == "metrotaipei" || city == ""){
+	// 1.1 Get the city name from the query string
+	var query componentQuery
+	if err = c.ShouldBindQuery(&query); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": err.Error()})
+		return
+	}
+	if !(query.City == "taipei" || query.City == "metrotaipei" || query.City == "") {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": "Invalid City Name"})
 		return
 	}
 
-	if city == ""{
-		city = "taipei"
+	if query.City == "" {
+		query.City = "taipei"
 	}
 
 	// 2. Find the component and chart config
-	component, err := models.GetComponentByID(id, city)
+	component, err := models.GetComponentByID(id, query.City)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"status": "error", "message": "component not found"})
 		return
@@ -327,12 +338,22 @@ func DeleteComponent(c *gin.Context) {
 }
 
 type QueryVectorReq struct {
-	Query string  `json:"query" form:"query"`
-	Limit int     `json:"limit" form:"limit"`
-	Score float64 `json:"score" form:"score"`
+	Query   string  `json:"query" form:"query"`
+	Limit   int     `json:"limit" form:"limit"`
+	Score   float64 `json:"score" form:"score"`
+	Session string  `json:"session" form:"session"`
 }
 
 func GetComponentByQueryVector(c *gin.Context) {
+	_, cityComponent, ok := loadQueryVector(c)
+	if !ok {
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{"status": "success", "data": cityComponent})
+}
+
+func loadQueryVector(c *gin.Context) (QueryVectorReq, []models.CityComponentScore, bool) {
 	req := QueryVectorReq{
 		Limit: 10,
 		Score: 0.78,
@@ -340,7 +361,7 @@ func GetComponentByQueryVector(c *gin.Context) {
 
 	if err := c.ShouldBind(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"status": "error", "message": err.Error()})
-		return
+		return req, nil, false
 	}
 
 	if req.Limit > 30 {
@@ -358,8 +379,68 @@ func GetComponentByQueryVector(c *gin.Context) {
 	cityComponent, err := models.GetComponentByQueryVector(req.Query, req.Limit, req.Score)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"status": "error", "message": err.Error()})
+		return req, nil, false
+	}
+
+	// 問答紀錄在查詢當下寫入，瀏覽器不必再把推薦 JSON 打去 /chatlog/。
+	if strings.TrimSpace(req.Session) != "" {
+		recordVectorChatLog(c, req.Session, req.Query, cityComponent)
+	}
+
+	return req, cityComponent, true
+}
+
+// dedupeComponentScores 與前端聊天推薦清單一致：同一個 index 只留一筆，後出現的 metrotaipei 覆蓋先前結果。
+func dedupeComponentScores(components []models.CityComponentScore) []models.CityComponentScore {
+	order := make([]string, 0, len(components))
+	byIndex := make(map[string]models.CityComponentScore, len(components))
+	for _, item := range components {
+		if _, exists := byIndex[item.Index]; !exists {
+			order = append(order, item.Index)
+			byIndex[item.Index] = item
+			continue
+		}
+		if item.City == "metrotaipei" {
+			byIndex[item.Index] = item
+		}
+	}
+
+	deduped := make([]models.CityComponentScore, 0, len(order))
+	for _, index := range order {
+		deduped = append(deduped, byIndex[index])
+	}
+	return deduped
+}
+
+func recordVectorChatLog(c *gin.Context, session, question string, components []models.CityComponentScore) {
+	accountID, exists := c.Get("accountID")
+	if !exists {
+		logs.Error("skip vector chat log: accountID missing")
+		return
+	}
+	userID, ok := accountID.(int)
+	if !ok {
+		logs.Error("skip vector chat log: accountID is not int")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"status": "success", "data": cityComponent})
+	deduped := dedupeComponentScores(components)
+	if deduped == nil {
+		deduped = []models.CityComponentScore{}
+	}
+	payload, err := json.Marshal(deduped)
+	if err != nil {
+		logs.FError("marshal vector chat log failed: %v", err)
+		return
+	}
+
+	if _, err := models.CreateChatLog(
+		html.EscapeString(strings.TrimSpace(session)),
+		html.EscapeString(question),
+		html.EscapeString(string(payload)),
+		c.ClientIP(),
+		userID,
+	); err != nil {
+		logs.FError("create vector chat log failed: %v", err)
+	}
 }

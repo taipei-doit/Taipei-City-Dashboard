@@ -3,6 +3,12 @@
 <script setup>
 import { computed, ref } from "vue";
 import VueApexCharts from "vue3-apexcharts";
+import {
+	alignVerticalAxisTitles,
+	formatValueWithUnit,
+	horizontalAxisTitle,
+	verticalAxisTitle,
+} from "../utilities/chartUnits";
 
 const props = defineProps([
 	"chart_config",
@@ -131,8 +137,10 @@ const chartOptions = ref({
 				`${w.globals.labels[dataPointIndex]}-${w.globals.seriesNames[seriesIndex]}` +
 				"</h6>" +
 				"<span>" +
-				`${series[seriesIndex][dataPointIndex]}` +
-				`${props.chart_config.unit}` +
+				formatValueWithUnit(
+					series[seriesIndex][dataPointIndex],
+					props.chart_config.unit,
+				) +
 				"</span>" +
 				"</div>"
 			);
@@ -149,7 +157,7 @@ const chartOptions = ref({
 			? props.chart_config.categories
 			: [],
 		labels: {
-			offsetY: 5,
+			offsetY: -4,
 			formatter: function (value) {
 				return value.length > 7 ? value.slice(0, 6) + "..." : value;
 			},
@@ -157,6 +165,7 @@ const chartOptions = ref({
 		tooltip: {
 			enabled: false,
 		},
+		title: horizontalAxisTitle(props.chart_config.unit, "x"),
 		type: "category",
 	},
 	yaxis: {
@@ -166,6 +175,7 @@ const chartOptions = ref({
 			}
 			return heatmapData.value.highest;
 		},
+		title: verticalAxisTitle(props.chart_config.unit, "y"),
 	},
 });
 
@@ -215,7 +225,7 @@ function handleDataSelection(_e, _chartContext, config) {
   >
     <div class="heatmapchart-title">
       <h5>總合</h5>
-      <h6>{{ heatmapData.sum }} {{ chart_config.unit }}</h6>
+      <h6>{{ formatValueWithUnit(heatmapData.sum, chart_config.unit) }}</h6>
     </div>
     <VueApexCharts
       width="100%"
@@ -223,6 +233,8 @@ function handleDataSelection(_e, _chartContext, config) {
       type="heatmap"
       :options="chartOptions"
       :series="series"
+      @mounted="alignVerticalAxisTitles"
+      @updated="alignVerticalAxisTitles"
       @data-point-selection="handleDataSelection"
     />
   </div>

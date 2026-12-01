@@ -255,6 +255,23 @@ func CreateDashboard(index, name, icon string, components pq.Int64Array, belongG
 	return dashboard, nil
 }
 
+// IsPublicDashboard reports whether the dashboard belongs to a non-personal group.
+// Personal dashboards, including favorites, are not part of the vector index.
+func IsPublicDashboard(index string) (bool, error) {
+	var count int64
+	err := DBManager.Raw(`
+		SELECT COUNT(*)
+		FROM dashboards d
+		INNER JOIN dashboard_groups dg ON dg.dashboard_id = d.id
+		INNER JOIN groups g ON g.id = dg.group_id
+		WHERE d.index = ? AND g.is_personal = false
+	`, index).Scan(&count).Error
+	if err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
 func UpdateDashboard(index string, name, icon string, components pq.Int64Array, groups []int) (dashboard Dashboard, err error) {
 	tx := DBManager.Begin()
 

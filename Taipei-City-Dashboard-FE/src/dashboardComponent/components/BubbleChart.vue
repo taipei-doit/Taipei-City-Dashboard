@@ -1,6 +1,12 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from "vue";
 import VueApexCharts from "vue3-apexcharts";
+import {
+	getChartUnit,
+	getExplicitChartUnit,
+	alignVerticalAxisTitles,
+	toVerticalAxisTitle,
+} from "../utilities/chartUnits";
 
 const props = defineProps([
 	"series",
@@ -29,14 +35,6 @@ const tooltip = ref({
 	point: null,
 	categories: {},
 });
-
-const parsedUnit = (() => {
-	try {
-		return JSON.parse(props.chart_config.unit);
-	} catch {
-		return props.chart_config.unit;
-	}
-})();
 
 function showTooltip({ name, point, categories }) {
 	tooltip.value.visible = true;
@@ -124,6 +122,9 @@ const processedSeries = isDatetime
 		})),
 	}));
 
+const xAxisTitle = getExplicitChartUnit(props.chart_config.unit, "x");
+const yAxisTitle = getExplicitChartUnit(props.chart_config.unit, "y");
+
 const chartOptions = ref({
 	chart: {
 		type: "bubble",
@@ -175,10 +176,16 @@ const chartOptions = ref({
 		type: isDatetime ? "datetime" : "numeric",
 		tickAmount: 5,
 		labels: {
-			offsetY: 2,
+			offsetY: -4,
 			formatter: isDatetime
 				? undefined
 				: (val) => Number(val).toLocaleString(),
+		},
+		title: {
+			text: xAxisTitle,
+			style: {
+				color: "var(--color-complement-text)",
+			},
 		},
 	},
 
@@ -187,6 +194,12 @@ const chartOptions = ref({
 		labels: {
 			formatter: (val) =>
 				val >= 1000 ? `${(val / 1000).toFixed(0)}k` : `${val}`,
+		},
+		title: {
+			...toVerticalAxisTitle(yAxisTitle),
+			style: {
+				color: "var(--color-complement-text)",
+			},
 		},
 	},
 });
@@ -259,6 +272,8 @@ function handleDataSelection(_e, _chartContext, config) {
       height="100%"
       :options="chartOptions"
       :series="processedSeries"
+      @mounted="alignVerticalAxisTitles"
+      @updated="alignVerticalAxisTitles"
       @data-point-selection="handleDataSelection"
     />
 
@@ -280,15 +295,15 @@ function handleDataSelection(_e, _chartContext, config) {
           {{ tooltip.categories[0] ?? "X" }}：{{
             formatXForTooltip(tooltip.point.x)
           }}
-          {{ parsedUnit?.x ?? "" }}
+          {{ getChartUnit(props.chart_config.unit, "x") }}
         </div>
         <div>
           {{ tooltip.categories[1] ?? "Y" }}：{{ tooltip.point.y }}
-          {{ parsedUnit?.y ?? "" }}
+          {{ getChartUnit(props.chart_config.unit, "y") }}
         </div>
         <div>
           {{ tooltip.categories[2] ?? "Z" }}：{{ tooltip.point.z }}
-          {{ parsedUnit?.z ?? "" }}
+          {{ getChartUnit(props.chart_config.unit, "z") }}
         </div>
       </div>
     </Teleport>

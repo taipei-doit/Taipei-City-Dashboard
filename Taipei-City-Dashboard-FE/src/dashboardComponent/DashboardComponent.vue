@@ -1,9 +1,12 @@
 <script setup>
-import { computed, ref, onUnmounted } from "vue";
+import { computed, provide, ref, onUnmounted } from "vue";
 // import "./styles/chartStyles.css";
 // import "./styles/toggleswitch.css";
 import "material-icons/iconfont/material-icons.css";
-import { getComponentDataTimeframe } from "./utilities/dataTimeframe";
+import {
+	getComponentAxisRange,
+	getComponentDataTimeframe,
+} from "./utilities/dataTimeframe";
 import { timeTerms } from "./utilities/AllTimes";
 import { chartTypes } from "./utilities/chartTypes";
 import { useWindowManager } from "../composables/useWindowManager";
@@ -92,6 +95,13 @@ const props = defineProps({
 	toggleOn: { type: Boolean, default: false },
 });
 
+provide(
+	"componentAxisRange",
+	computed(() =>
+		getComponentAxisRange(props.config?.time_from, props.config?.time_to),
+	),
+);
+
 const emits = defineEmits([
 	"favorite",
 	"delete",
@@ -174,6 +184,11 @@ const dataTime = computed(() => {
 	);
 	if (props.config.time_from === "day_start") {
 		return `${timefrom.slice(0, 16)} ~ ${timeto.slice(11, 14)}00`;
+	}
+	if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(props.config.time_from || "")) {
+		const formatPoint = (value) =>
+			value ? value.slice(0, 16).replace("T", " ") : "";
+		return `${formatPoint(timefrom)} ~ ${formatPoint(timeto)}`;
 	}
 	return `${timefrom.slice(0, 10)} ~ ${timeto.slice(0, 10)}`;
 });
