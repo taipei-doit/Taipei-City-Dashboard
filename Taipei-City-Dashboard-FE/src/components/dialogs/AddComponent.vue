@@ -7,13 +7,11 @@ import DashboardComponent from "../../dashboardComponent/DashboardComponent.vue"
 
 import { useDialogStore } from "../../store/dialogStore";
 import { useContentStore } from "../../store/contentStore";
-import { useAuthStore } from "../../store/authStore";
 
 import DialogContainer from "./DialogContainer.vue";
 
 const dialogStore = useDialogStore();
 const contentStore = useContentStore();
-const authStore = useAuthStore();
 
 const allComponents = ref(null);
 const componentsSelected = ref([]);
@@ -38,15 +36,9 @@ async function handleSearch() {
 			searchbyname: searchName.value,
 		},
 	});
-	let data = response.data.data || [];
-	let publicComponentID = await contentStore.getPublicComponents();
+	const data = response.data.data || [];
 
-	// 非管理員要過濾公共 component
-	if (!authStore.user.is_admin) {
-		data = data.filter((item) => publicComponentID.has(item.id));
-	}
-
-	// 排序 + 去重（metrotaipei 排後）
+	// 排序 + 去重（metrotaipei 排後）。非管理員的公開儀表板過濾由後端處理。
 	const uniqueData = [
 		...new Map(
 			data

@@ -1,9 +1,10 @@
 <script setup>
-import { ref, watch, nextTick } from "vue";
+import { ref, watch, nextTick, onMounted, computed } from "vue";
 import { storeToRefs } from "pinia";
 import SendIcon from "../icons/SendIcon.vue";
 import BotLogo from "../icons/BotLogo.vue";
 import UserLogo from "../icons/UserLogo.vue";
+import ChatTypewriter from "./ChatTypewriter.vue";
 
 import { useChatStore } from "../../store/chatStore";
 import { useContentStore } from "../../store/contentStore";
@@ -13,9 +14,17 @@ import http from "../../router/axios";
 const chatStore = useChatStore();
 const contentStore = useContentStore();
 const authStore = useAuthStore();
-const { addChatData, addQueryData, saveChatLog } = chatStore;
+const { addChatData, addQueryData, saveChatLog, getChatSessionList, openChatSession } =
+	chatStore;
 const { createDashboard } = contentStore;
-const { chatData, compToDashIndexMap } = storeToRefs(chatStore);
+const {
+	chatData,
+	compToDashIndexMap,
+	chatSessionList,
+	activeChatSession,
+	queryStatus,
+	queryPending,
+} = storeToRefs(chatStore);
 const { editDashboard } = storeToRefs(contentStore);
 const { user } = storeToRefs(authStore);
 
@@ -23,47 +32,136 @@ const userMessage = ref("");
 const chatAreaRef = ref(null);
 const isStickyOpen = ref(false);
 const dashboardCreationLoading = ref(false);
+const isListOpen = ref(false);
+const typedIds = ref({});
+
+// 已經在對話裡的訊息拿掉打字機標記，重新打開或切換歷史對話時直接顯示全文
+const revealExistingMessages = () => {
+	chatData.value.forEach((item) => {
+		if (item.typewriter) delete item.typewriter;
+	});
+};
+
+revealExistingMessages();
+
+const activeTypeId = computed(() => {
+	const pending = chatData.value.find(
+		(item) => item.role === "bot" && item.typewriter && !typedIds.value[item.id],
+	);
+	return pending?.id ?? null;
+});
+
+const extrasReady = (chat) => !chat.typewriter || typedIds.value[chat.id];
+
+const bubbleReady = (chat) =>
+	!chat.typewriter || typedIds.value[chat.id] || activeTypeId.value === chat.id;
+
+const messageVisible = (chat) => chat.role !== "bot" || bubbleReady(chat);
+
+const isTypewriting = (chat) =>
+	Boolean(chat.typewriter) &&
+	activeTypeId.value === chat.id &&
+	!typedIds.value[chat.id];
+
+const finishType = (id) => {
+	typedIds.value = { ...typedIds.value, [id]: true };
+};
+
+const scrollChat = async () => {
+	await nextTick();
+	const chat = chatAreaRef.value;
+	if (!chat) return;
+	chat.scrollTop = chat.scrollHeight - chat.clientHeight;
+};
+
+const checkTodaySession = computed(() => {
+	const today = new Date();
+	const todayStr = [
+		today.getFullYear(),
+		String(today.getMonth() + 1).padStart(2, "0"),
+		String(today.getDate()).padStart(2, "0"),
+	].join("");
+
+	return chatSessionList.value.some((sessionObj) =>
+		sessionObj.session.endsWith(todayStr),
+	);
+});
+
+const formatSessionLabel = (session) => {
+	const date = session.slice(-8);
+	if (/^\d{8}$/.test(date)) {
+		return `${date.slice(0, 4)}/${date.slice(4, 6)}/${date.slice(6, 8)}`;
+	}
+	return session;
+};
+
+const chatListToggle = () => {
+	isListOpen.value = !isListOpen.value;
+};
 
 const qaBtnHandler = async (text, relations) => {
-	if (text === "建立儀表板") {
-		if (dashboardCreationLoading.value === true) return;
-		dashboardCreationLoading.value = true;
-		// 確認個人儀表板是否超過20個
+	if (text !== "建立儀表板") return;
+	if (dashboardCreationLoading.value === true) return;
+	dashboardCreationLoading.value = true;
+	addChatData({
+		role: "user",
+		content: "建立儀表板",
+	});
+
+	try {
 		const response = await http.get(`/dashboard/`);
 		if (response.data?.data?.personal?.length > 20) {
 			addChatData({
 				role: "bot",
+				typewriter: true,
 				content:
 					"您的個人儀表板已超出限制 20 個，請先移除既有儀表板後，重新執行本功能！",
 			});
-			dashboardCreationLoading.value = false;
 			return;
 		}
+
+		if (!user.value?.user_id) {
+			addChatData({
+				role: "bot",
+				typewriter: true,
+				content: "請先登入會員以使用此功能喔！",
+			});
+			return;
+		}
+
 		const components = Array.from(new Set(relations.map((r) => r.id))).map(
 			(id) => ({ id }),
 		);
-
-		if (user.value.user_id) {
-			editDashboard.value = {
-				index: "",
-				name: "推薦儀表板",
-				icon: "star",
-				components: components,
-			};
-			await createDashboard();
-			saveChatLog("建立儀表板", "使用者成功建立儀表板!");
-		} else {
-			addChatData({
-				role: "bot",
-				content: "請先登入會員以使用此功能喔！",
-			});
-		}
+		editDashboard.value = {
+			index: "",
+			name: "推薦儀表板",
+			icon: "star",
+			components: components,
+		};
+		await createDashboard();
+		const successMessage = "使用者成功建立儀表板!";
+		const logged = await saveChatLog("建立儀表板", successMessage);
+		addChatData({
+			role: "bot",
+			typewriter: true,
+			content: logged
+				? successMessage
+				: "儀表板已建立，但對話紀錄沒有寫入，請稍後再試。",
+		});
+	} catch (error) {
+		console.error("createDashboard error:", error);
+		addChatData({
+			role: "bot",
+			typewriter: true,
+			content: "建立儀表板時發生錯誤，請稍後再試。",
+		});
+	} finally {
 		dashboardCreationLoading.value = false;
 	}
 };
 
 const sendBtnHandler = (text) => {
-	if (!text.trim()) return;
+	if (queryPending.value || !text.trim()) return;
 	addQueryData({
 		role: "user",
 		content: text,
@@ -77,28 +175,89 @@ const toggleSticky = () => {
 
 watch(
 	() => chatData.value.length,
-	async () => {
-		await nextTick();
-		const chat = chatAreaRef.value;
-		if (!chat) return;
-		chat.scrollTop = chat.scrollHeight - chat.clientHeight;
+	() => {
+		scrollChat();
 	},
-	{ deep: true },
 );
+
+watch(activeChatSession, () => {
+	revealExistingMessages();
+	typedIds.value = {};
+	scrollChat();
+});
+
+watch(queryStatus, () => {
+	scrollChat();
+});
+
+watch(
+	() => user.value?.user_id,
+	(userId) => {
+		if (userId) {
+			getChatSessionList();
+		}
+	},
+);
+
+onMounted(() => {
+	if (user.value?.user_id) {
+		getChatSessionList();
+	}
+});
 </script>
 
 <template>
-  <div class="chat-widget">
+  <div
+    class="chat-widget"
+    :class="{ 'list-open': user?.user_id && isListOpen }"
+  >
     <!-- 標題 -->
     <div class="header">
       <h3>臺北城市儀表板小幫手</h3>
     </div>
 
-    <!-- 聊天區 -->
-    <div
-      ref="chatAreaRef"
-      class="chat-area scrollbar-custom"
-    >
+    <div class="chat-content">
+      <div
+        v-if="user?.user_id"
+        class="chat-list"
+      >
+        <div>
+          <button
+            type="button"
+            class="list-toggle"
+            @click="chatListToggle"
+          >
+            ☰
+          </button>
+        </div>
+        <div v-if="isListOpen">
+          <h4>近一月對話</h4>
+          <ul>
+            <li
+              v-if="!checkTodaySession"
+              :class="{ active: !activeChatSession }"
+              @click="openChatSession(null)"
+            >
+              新建本日對話
+            </li>
+            <li
+              v-for="item in chatSessionList"
+              :key="item.session"
+              :class="{ active: activeChatSession === item.session }"
+              @click="openChatSession(item.session)"
+            >
+              {{ formatSessionLabel(item.session) }}
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="content-area">
+        <!-- 聊天區 -->
+        <div
+          ref="chatAreaRef"
+          class="chat-area scrollbar-custom"
+        >
       <!-- 置頂訊息 -->
       <div class="chat-message sticky-message">
         <div
@@ -120,6 +279,7 @@ watch(
       </div>
       <div
         v-for="chat in chatData"
+        v-show="messageVisible(chat)"
         :key="chat.id"
         class="message"
       >
@@ -133,14 +293,19 @@ watch(
           </div>
           <div class="content">
             <div
-              v-if="chat.content"
+              v-if="chat.content && bubbleReady(chat)"
               class="message--bubble"
             >
-              <p>{{ chat.content }}</p>
+              <ChatTypewriter
+                :text="chat.content"
+                :enabled="isTypewriting(chat)"
+                @tick="scrollChat"
+                @done="finishType(chat.id)"
+              />
             </div>
             <!-- 表格區 -->
             <div
-              v-if="chat.relations"
+              v-if="chat.relations && extrasReady(chat)"
               v-horizontal-wheel
               class="relation-area"
             >
@@ -180,7 +345,7 @@ watch(
                       >
                         <a
                           class="theme-btn"
-                          :href="`https://citydashboard.taipei/dashboard?index=${dash.index}&city=${item.city}`"
+                          :href="`/dashboard?index=${dash.index}&city=${item.city}`"
                         >
                           {{ dash.name }}
                         </a>
@@ -193,7 +358,7 @@ watch(
               </table>
             </div>
             <div
-              v-if="chat.button"
+              v-if="chat.button && extrasReady(chat)"
               v-horizontal-wheel
               class="message--button scrollbar-x-hide"
             >
@@ -224,20 +389,45 @@ watch(
             </div>
           </div>
         </div>
-      </div>
-    </div>
+        </div>
+        <div
+          v-if="queryStatus"
+          class="message"
+          aria-live="polite"
+        >
+          <div class="bot">
+            <div class="avatar">
+              <BotLogo />
+            </div>
+            <div class="content">
+              <div
+                :key="queryStatus"
+                class="message--bubble status-bubble"
+              >
+                <p>{{ queryStatus }}<span class="status-dots" /></p>
+              </div>
+            </div>
+          </div>
+        </div>
+        </div>
 
-    <!-- 輸入區 -->
-    <div class="input-area">
-      <input
-        v-model="userMessage"
-        type="text"
-        placeholder="輸入訊息..."
-        @keyup.enter="sendBtnHandler(userMessage)"
-      >
-      <button @click="sendBtnHandler(userMessage)">
-        <SendIcon />
-      </button>
+        <!-- 輸入區 -->
+        <div class="input-area">
+          <input
+            v-model="userMessage"
+            type="text"
+            :placeholder="queryPending ? '正在分析比對中...' : '輸入訊息...'"
+            :disabled="queryPending"
+            @keyup.enter="sendBtnHandler(userMessage)"
+          >
+          <button
+            :disabled="queryPending"
+            @click="sendBtnHandler(userMessage)"
+          >
+            <SendIcon />
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -290,6 +480,10 @@ $radius-20: 20px;
 	display: flex;
 	flex-direction: column;
 
+	&.list-open {
+		width: 525px;
+	}
+
 	.header {
 		padding: 1rem;
 		background: $panel-bg;
@@ -303,8 +497,68 @@ $radius-20: 20px;
 		}
 	}
 
+	.chat-content {
+		flex: 1;
+		display: flex;
+		min-height: 0;
+
+		.chat-list {
+			max-width: 125px;
+			display: flex;
+			flex-direction: column;
+			min-height: 0;
+			overflow-y: auto;
+			padding: 8px;
+			border-right: 1px solid $border-color;
+
+			h4 {
+				color: #888787;
+				font-size: 14px;
+				margin: 10px 0;
+			}
+
+			ul {
+				list-style: none;
+				display: flex;
+				flex-direction: column;
+				gap: 0.5rem;
+				margin: 0;
+				padding: 0;
+				font-size: 13px;
+				text-align: center;
+
+				li {
+					color: #888787;
+					cursor: pointer;
+
+					&.active {
+						color: white;
+					}
+				}
+			}
+
+			.list-toggle {
+				background: transparent;
+				border: none;
+				color: $white;
+				font-size: 18px;
+				cursor: pointer;
+				padding: 0;
+			}
+		}
+
+		.content-area {
+			flex: 1;
+			display: flex;
+			flex-direction: column;
+			min-width: 0;
+			min-height: 0;
+		}
+	}
+
 	.chat-area {
 		flex: 1;
+		min-height: 0;
 		margin: 0.25rem;
 		padding: 0.75rem;
 		overflow-y: auto;
@@ -416,6 +670,22 @@ $radius-20: 20px;
 						border-radius: $radius-10;
 						background: $card-bg;
 
+						&.status-bubble {
+							animation: status-fade 0.35s ease;
+						}
+
+						.status-dots {
+							display: inline-block;
+							width: 1.5em;
+							margin-left: 0.55em;
+							text-align: left;
+
+							&::after {
+								content: "";
+								animation: status-ellipsis 1.2s infinite;
+							}
+						}
+
 						p {
 							color: $white;
 							white-space: pre-line;
@@ -425,6 +695,17 @@ $radius-20: 20px;
 							padding-left: 16px;
 							padding-right: 16px;
 							font-size: 16px;
+						}
+
+						.type-caret,
+						:deep(.type-caret) {
+							display: inline-block;
+							width: 2px;
+							height: 1em;
+							margin-left: 2px;
+							background: $white;
+							vertical-align: text-bottom;
+							animation: caret-blink 0.9s step-end infinite;
 						}
 					}
 
@@ -485,7 +766,56 @@ $radius-20: 20px;
 			&:hover {
 				filter: brightness(0.5);
 			}
+
+			&:disabled {
+				cursor: default;
+				opacity: 0.45;
+
+				&:hover {
+					filter: none;
+				}
+			}
 		}
+
+		input[type="text"]:disabled {
+			opacity: 0.7;
+			cursor: default;
+		}
+	}
+}
+
+@keyframes status-fade {
+	from {
+		opacity: 0.35;
+	}
+
+	to {
+		opacity: 1;
+	}
+}
+
+@keyframes caret-blink {
+	50% {
+		opacity: 0;
+	}
+}
+
+@keyframes status-ellipsis {
+	0% {
+		content: "";
+	}
+
+	25% {
+		content: ".";
+	}
+
+	50% {
+		content: "..";
+	}
+
+	75%,
+	100% {
+		content: "...";
 	}
 }
 
@@ -500,7 +830,10 @@ $radius-20: 20px;
 }
 
 @media (max-width: 600px) {
-	.chat-widget {
+	.chat-widget,
+	.chat-widget.list-open {
+		width: 100%;
+
 		.chat-area {
 			padding-left: 0.5rem;
 			padding-right: 0.5rem;

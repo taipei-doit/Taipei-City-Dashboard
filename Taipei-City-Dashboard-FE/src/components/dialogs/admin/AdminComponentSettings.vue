@@ -28,6 +28,77 @@ const props = defineProps(["searchParams"]);
 
 const { currentComponent } = storeToRefs(adminStore);
 const currentSettings = ref("all");
+const chartUnitInput = computed({
+	get() {
+		const unit = currentComponent.value?.chart_config?.unit;
+		return unit && typeof unit === "object"
+			? JSON.stringify(unit)
+			: unit ?? "";
+	},
+	set(value) {
+		const trimmedValue = value.trim();
+		if (trimmedValue.startsWith("{")) {
+			try {
+				const parsedUnit = JSON.parse(trimmedValue);
+				if (parsedUnit && typeof parsedUnit === "object" && !Array.isArray(parsedUnit)) {
+					currentComponent.value.chart_config.unit = parsedUnit;
+					return;
+				}
+			} catch {
+				// Keep the in-progress JSON input editable until confirmation.
+			}
+		}
+		currentComponent.value.chart_config.unit = value;
+	},
+});
+
+const timeFromOptions = [
+	"current",
+	"static",
+	"demo",
+	"maintain",
+	"day_start",
+	"week_start",
+	"month_start",
+	"quarter_start",
+	"year_start",
+	"day_ago",
+	"week_ago",
+	"month_ago",
+	"quarter_ago",
+	"halfyear_ago",
+	"year_ago",
+	"custom",
+];
+const closedTimePresets = ["current", "static", "demo", "maintain"];
+const dateOnlyPattern = /^\d{4}-\d{2}-\d{2}$/;
+
+function formatLocalDate(date) {
+	const year = date.getFullYear();
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	return `${year}-${month}-${day}`;
+}
+
+const timeFromSelect = computed({
+	get() {
+		const timeFrom = currentComponent.value?.time_from;
+		return dateOnlyPattern.test(timeFrom) ? "custom" : timeFrom;
+	},
+	set(value) {
+		if (!currentComponent.value) return;
+		if (value === "custom") {
+			const today = formatLocalDate(new Date());
+			currentComponent.value.time_from = today;
+			currentComponent.value.time_to = today;
+			return;
+		}
+		currentComponent.value.time_from = value;
+		currentComponent.value.time_to = closedTimePresets.includes(value)
+			? ""
+			: "now";
+	},
+});
 const tempInputStorage = ref({
 	link: "",
 	contributor: "",
@@ -75,6 +146,36 @@ function isTypeUpdating(type) {
 }
 
 function handleConfirm() {
+	const unit = currentComponent.value?.chart_config?.unit;
+	if (typeof unit === "string" && unit.trim().startsWith("{")) {
+		try {
+			const parsedUnit = JSON.parse(unit);
+			if (!parsedUnit || typeof parsedUnit !== "object" || Array.isArray(parsedUnit)) {
+				throw new Error("資料單位格式錯誤");
+			}
+			currentComponent.value.chart_config.unit = parsedUnit;
+		} catch {
+			dialogStore.showNotification(
+				"fail",
+				"資料單位格式錯誤，請輸入有效的 JSON 物件",
+			);
+			return;
+		}
+	}
+	if (timeFromSelect.value === "custom") {
+		const { time_from, time_to } = currentComponent.value;
+		if (
+			!dateOnlyPattern.test(time_from) ||
+			!dateOnlyPattern.test(time_to)
+		) {
+			dialogStore.showNotification("fail", "請填寫自訂資料區間的起訖日期");
+			return;
+		}
+		if (time_from > time_to) {
+			dialogStore.showNotification("fail", "起始日不可晚於結束日");
+			return;
+		}
+	}
 	adminStore.updateComponent(props.searchParams);
 	handleClose();
 }
@@ -185,6 +286,13 @@ watch(
 	() => currentComponent.value,
 	async (newVal) => {
 		if (!newVal) return;
+
+		if (/^\d{4}-\d{2}-\d{2}T/.test(newVal.time_from || "")) {
+			newVal.time_from = newVal.time_from.slice(0, 10);
+		}
+		if (/^\d{4}-\d{2}-\d{2}T/.test(newVal.time_to || "")) {
+			newVal.time_to = newVal.time_to.slice(0, 10);
+		}
 
 		["chart", "map"].forEach((type) => {
 			const key = getJobKey(newVal.city, newVal.index, type);
@@ -313,70 +421,51 @@ onBeforeUnmount(() => {
               </select>
             </div>
             <label>資料區間</label>
-            <!-- eslint-disable no-mixed-spaces-and-tabs -->
-            <div class="three-block">
-              <select
-                v-model="currentComponent.time_from"
-                @change="
-                  () => {
-                    if (
-                      [
-                        'current',
-                        'static',
-                        'demo',
-                        'maintain',
-                      ].includes(
-                        currentComponent.time_from,
-                      )
-                    ) {
-                      currentComponent.time_to = '';
-                    } else {
-                      currentComponent.time_to = 'now';
-                    }
-                  }
-                "
-              >
+            <div
+              :class="
+                timeFromSelect === 'custom'
+                  ? 'custom-time-block'
+                  : 'three-block'
+              "
+            >
+              <select v-model="timeFromSelect">
                 <option
-                  v-for="time in [
-                    'current',
-                    'static',
-                    'demo',
-                    'maintain',
-                    'day_start',
-                    'week_start',
-                    'month_start',
-                    'quarter_start',
-                    'year_start',
-                    'day_ago',
-                    'week_ago',
-                    'month_ago',
-                    'quarter_ago',
-                    'halfyear_ago',
-                    'year_ago',
-                  ]"
+                  v-for="time in timeFromOptions"
                   :key="time"
                   :value="time"
                 >
                   {{ timeTerms[time] }}
                 </option>
               </select>
-              <div
-                :style="{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }"
-              >
-                至
-              </div>
-              <input
-                :value="
-                  currentComponent.time_to === 'now'
-                    ? '現在'
-                    : 'N/A'
-                "
-                :disabled="true"
-              >
+              <template v-if="timeFromSelect === 'custom'">
+                <input
+                  v-model="currentComponent.time_from"
+                  type="date"
+                  required
+                >
+                <div class="time-separator">
+                  至
+                </div>
+                <input
+                  v-model="currentComponent.time_to"
+                  type="date"
+                  :min="currentComponent.time_from"
+                  required
+                >
+              </template>
+              <template v-else>
+                <div class="time-separator">
+                  至
+                </div>
+                <input
+                  :value="
+                    currentComponent.time_to === 'now'
+                      ? '現在'
+                      : 'N/A'
+                  "
+                  disabled
+                >
+              </template>
             </div>
             <label required>組件簡述* ({{
               currentComponent.short_desc.length
@@ -551,14 +640,18 @@ onBeforeUnmount(() => {
               <option value="map_legend">
                 圖例資料
               </option>
+              <option value="bubble">
+                四維資料（系列、X、Y、泡泡大小）
+              </option>
+              <option value="layered_flow">
+                分層流向資料
+              </option>
             </select>
-            <label>資料單位*</label>
+            <label>資料單位</label>
             <input
-              v-model="currentComponent.chart_config.unit"
+              v-model="chartUnitInput"
               type="text"
-              :minlength="1"
-              :maxlength="6"
-              required
+              placeholder="次 或 {&quot;value&quot;:&quot;次&quot;,&quot;x&quot;:&quot;公里&quot;,&quot;y&quot;:&quot;次&quot;,&quot;y1&quot;:&quot;次&quot;,&quot;y2&quot;:&quot;人&quot;}"
             >
             <label>圖表類型*（限3種，依點擊順序排列）</label>
             <SelectButtons
@@ -941,6 +1034,28 @@ onBeforeUnmount(() => {
 			display: grid;
 			grid-template-columns: 1fr 2rem 1fr;
 			column-gap: 0.5rem;
+		}
+
+		.custom-time-block {
+			display: grid;
+			grid-template-columns: 1fr 2rem 1fr;
+			column-gap: 0.5rem;
+			row-gap: 0.5rem;
+			align-items: center;
+
+			select {
+				grid-column: 1 / -1;
+			}
+
+			input[type="date"]::-webkit-calendar-picker-indicator {
+				filter: invert(1);
+				cursor: pointer;
+			}
+		}
+		.time-separator {
+			display: flex;
+			align-items: center;
+			justify-content: center;
 		}
 
 		&-items {

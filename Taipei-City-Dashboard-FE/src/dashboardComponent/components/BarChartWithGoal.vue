@@ -4,6 +4,12 @@
 <script setup>
 import { computed, ref } from "vue";
 import VueApexCharts from "vue3-apexcharts";
+import {
+	alignVerticalAxisTitles,
+	formatValueWithUnit,
+	horizontalAxisTitle,
+	verticalAxisTitle,
+} from "../utilities/chartUnits";
 
 const props = defineProps([
 	"chart_config",
@@ -52,7 +58,11 @@ const chartOptions = ref({
 	},
 	colors: [props.chart_config.color[0]],
 	dataLabels: {
-		enabled: false,
+		enabled: true,
+		formatter: (value) =>
+			formatValueWithUnit(value, props.chart_config.unit),
+		offsetX: 8,
+		textAnchor: "start",
 	},
 	grid: {
 		show: false,
@@ -96,9 +106,9 @@ const chartOptions = ref({
 			return `
 			<div class="chart-tooltip">
 				<h6>${label}-實際數值</h6>
-				<span>${value} ${props.chart_config.unit}</span>
+				<span>${formatValueWithUnit(value, props.chart_config.unit)}</span>
 				<h6>${label}-目標數值</h6>
-				<span>${goalValue} ${props.chart_config.unit}</span>
+				<span>${formatValueWithUnit(goalValue, props.chart_config.unit)}</span>
 			</div>`;
 		},
 		followCursor: true,
@@ -111,8 +121,10 @@ const chartOptions = ref({
 			show: false,
 		},
 		labels: {
+			offsetY: -4,
 			show: true,
 		},
+		title: horizontalAxisTitle(props.chart_config.unit, "x", true),
 		type: "category",
 	},
 	yaxis: {
@@ -121,6 +133,7 @@ const chartOptions = ref({
 				return value.length > 7 ? value.slice(0, 6) + "..." : value;
 			},
 		},
+		title: verticalAxisTitle(props.chart_config.unit, "y"),
 	},
 });
 
@@ -184,6 +197,8 @@ function handleDataSelection(_e, _chartContext, config) {
       :height="chartHeight"
       :options="chartOptions"
       :series="parseSeries"
+      @mounted="alignVerticalAxisTitles"
+      @updated="alignVerticalAxisTitles"
       @data-point-selection="handleDataSelection"
     />
   </div>

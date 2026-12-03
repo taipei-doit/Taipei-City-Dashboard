@@ -9,6 +9,7 @@ import (
 	"TaipeiCityDashboardBE/app/models"
 	"TaipeiCityDashboardBE/app/services"
 	"TaipeiCityDashboardBE/app/util"
+	"TaipeiCityDashboardBE/logs"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -202,6 +203,8 @@ func CreatePublicDashboard(c *gin.Context) {
 		return
 	}
 
+	go services.RebuildQdrantPublicCollection()
+
 	c.JSON(http.StatusOK, gin.H{"status": "success", "data": dashboard})
 }
 
@@ -235,8 +238,7 @@ func UpdateDashboard(c *gin.Context) {
 		return
 	}
 
-	// Trigger Qdrant rebuild in the background
-    go services.RebuildQdrantPublicCollection()
+	rebuildQdrantIfPublicDashboard(dashboardIndex)
 
 	c.JSON(http.StatusOK, gin.H{"status": "success", "data": dashboard})
 }
@@ -255,6 +257,7 @@ func DeleteDashboard(c *gin.Context) {
 	groups := util.MergeAndRemoveDuplicates(adminGroups, editorGroups)
 
 	dashboardIndex := c.Param("index")
+	isPublic, classifyErr := models.IsPublicDashboard(dashboardIndex)
 
 	// Delete the dashboard
 	err := models.DeleteDashboard(dashboardIndex, groups)
@@ -263,5 +266,25 @@ func DeleteDashboard(c *gin.Context) {
 		return
 	}
 
+	if classifyErr != nil {
+		logs.FError("skip qdrant rebuild, failed to classify dashboard %s: %v", dashboardIndex, classifyErr)
+	} else if isPublic {
+		go services.RebuildQdrantPublicCollection()
+	}
+
 	c.JSON(http.StatusOK, gin.H{"status": "success"})
+}
+
+// rebuildQdrantIfPublicDashboard rebuilds the vector index after a public dashboard change.
+// Personal dashboard edits do not change the indexed component set.
+func rebuildQdrantIfPublicDashboard(index string) {
+	isPublic, err := models.IsPublicDashboard(index)
+	if err != nil {
+		logs.FError("skip qdrant rebuild, failed to classify dashboard %s: %v", index, err)
+		return
+	}
+	if !isPublic {
+		return
+	}
+	go services.RebuildQdrantPublicCollection()
 }
