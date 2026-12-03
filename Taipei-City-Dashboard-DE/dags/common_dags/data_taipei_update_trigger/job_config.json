@@ -31,7 +31,7 @@
     "output_coordinate": "",
     "is_geometry": 0,
     "dataset_description": "",
-    "etl_description": "compare data.taipei last_modified with each DAG's latest run, trigger when the source is newer",
+    "etl_description": "compare data.taipei last_modified with the latest run of each DAG, trigger when the source is newer",
     "sensitivity": "public"
   }
 }
