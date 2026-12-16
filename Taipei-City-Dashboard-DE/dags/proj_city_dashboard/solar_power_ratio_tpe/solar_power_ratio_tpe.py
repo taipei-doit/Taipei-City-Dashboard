@@ -11,15 +11,15 @@ COL_MAP = {
 }
 
 
-def _transform(records, now):
-    """API records -> ready dataframe. Hours that have not happened yet are dropped."""
+def _transform(records):
+    """API records -> ready dataframe, one row per hour (all 24 hours of each day kept)."""
     import pandas as pd
 
     data = pd.DataFrame(records)
     data["data_time"] = (
         pd.to_datetime(data["date"]) + pd.to_timedelta(data["hour"], unit="h")
     ).dt.tz_localize("Asia/Taipei")
-    data = data[data["data_time"] <= now].rename(
+    data = data.rename(
         columns={
             "totalCapacityKwp": "total_capacity_kwp",
             "validIntervalCount": "valid_interval_count",
@@ -28,10 +28,21 @@ def _transform(records, now):
     return data[list(COL_MAP)]
 
 
+def _fetch(day=None):
+    import requests
+
+    params = {"date": day.strftime("%Y-%m-%d")} if day else None
+    res = requests.get(URL, params=params, timeout=60)
+    res.raise_for_status()
+    records = res.json()
+    if not records:
+        raise ValueError(f"TPCEMS solar power API returned no records (date={day})")
+    return _transform(records)
+
+
 def _solar_power_ratio_tpe(**kwargs):
     from datetime import timedelta
 
-    import requests
     from sqlalchemy import create_engine
     from sqlalchemy.sql import text as sa_text
     from utils.generate_sql_to_create_DB_table import generate_sql_to_create_db_table
@@ -44,37 +55,37 @@ def _solar_power_ratio_tpe(**kwargs):
 
     dag_infos = kwargs.get("dag_infos")
     table = dag_infos.get("ready_data_default_table")
-    now = get_tpe_now_time(is_with_tz=True)
-
-    # Yesterday is re-fetched so late half-hour intervals overwrite earlier partial values.
-    records = []
-    for day in (now - timedelta(days=1), now):
-        res = requests.get(URL, params={"date": day.strftime("%Y-%m-%d")}, timeout=60)
-        res.raise_for_status()
-        records += res.json()
-    if not records:
-        raise ValueError("TPCEMS solar power API returned no records")
-    ready_data = _transform(records, now)
+    history_table = dag_infos.get("ready_data_history_table")
 
     engine = create_engine(kwargs.get("ready_data_db_uri"))
     with engine.connect() as conn:
-        conn.execute(
-            sa_text(generate_sql_to_create_db_table(table, COL_MAP)).execution_options(
-                autocommit=True
+        for name in (table, history_table):
+            conn.execute(
+                sa_text(
+                    generate_sql_to_create_db_table(name, COL_MAP)
+                ).execution_options(autocommit=True)
             )
-        )
+
+    # Default table: full refresh with the API's current day (24 rows).
+    # History table: every run is appended, then deduplicated to one row per hour.
     save_dataframe_to_postgresql(
         engine,
-        data=ready_data,
+        data=_fetch(),
         load_behavior=dag_infos.get("load_behavior"),
         default_table=table,
+        history_table=history_table,
+    )
+    # Yesterday goes to history only, so its last hours end up with their final values.
+    save_dataframe_to_postgresql(
+        engine,
+        data=_fetch(get_tpe_now_time(is_with_tz=True) - timedelta(days=1)),
+        load_behavior="append",
+        default_table=history_table,
     )
     drop_duplicated_after_saving(
-        engine, psql_table=table, criterion="AND a.data_time = b.data_time"
+        engine, psql_table=history_table, criterion="AND a.data_time = b.data_time"
     )
-    update_lasttime_in_data_to_dataset_info(
-        engine, dag_infos.get("dag_id"), ready_data["data_time"].max()
-    )
+    update_lasttime_in_data_to_dataset_info(engine, dag_infos.get("dag_id"))
 
 
 dag = CommonDag(proj_folder="proj_city_dashboard", dag_folder="solar_power_ratio_tpe")
