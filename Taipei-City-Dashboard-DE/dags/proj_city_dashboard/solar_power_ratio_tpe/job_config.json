@@ -16,10 +16,10 @@
     },
     "ready_data_db": "postgres_default",
     "ready_data_default_table": "solar_power_ratio_tpe",
-    "ready_data_history_table": "",
+    "ready_data_history_table": "solar_power_ratio_tpe_history",
     "raw_data_db": "postgres_default",
     "raw_data_table": "",
-    "load_behavior": "append"
+    "load_behavior": "current+history"
   },
   "data_infos": {
     "name_cn": "臺北市太陽光電發電動態資訊",
@@ -31,7 +31,7 @@
     "output_coordinate": "",
     "is_geometry": 0,
     "dataset_description": "臺北市太陽光電每小時發電功率占裝置容量百分比。valid_interval_count:0 無有效區間、1 僅一個區間有效、2 兩個區間皆有效。",
-    "etl_description": "每小時抓昨日與今日資料,去除未來時段,append 後依 data_time 去重保留最新一筆。",
+    "etl_description": "每小時以 API 當日 24 筆整表取代 default 表,並 append 進 history 表;昨日資料另補進 history,history 依 data_time 去重保留最新一筆。",
     "sensitivity": "public"
   }
 }
