@@ -1,0 +1,37 @@
+{
+  "dag_infos": {
+    "dag_id": "solar_power_ratio_tpe",
+    "start_date": "2026-12-14",
+    "schedule_interval": "*/5 * * * *",
+    "catchup": false,
+    "tags": ["solar_power", "城市電能管理系統", "Taipei-City"],
+    "description": "Hourly Taipei public solar power generation ratio (power / installed capacity).",
+    "default_args": {
+      "owner": "airflow",
+      "email": ["DEFAULT_EMAIL_LIST"],
+      "email_on_retry": false,
+      "email_on_failure": true,
+      "retries": 1,
+      "retry_delay": 60
+    },
+    "ready_data_db": "postgres_default",
+    "ready_data_default_table": "solar_power_ratio_tpe",
+    "ready_data_history_table": "solar_power_ratio_tpe_history",
+    "raw_data_db": "postgres_default",
+    "raw_data_table": "",
+    "load_behavior": "current+history"
+  },
+  "data_infos": {
+    "name_cn": "臺北市太陽光電發電動態資訊",
+    "airflow_update_freq": "每小時 15 分",
+    "source": "https://tpcems.tier.org.tw/api/tpcems/open/home/tender-solar-power-ratio-daily",
+    "source_type": "TPCEMS API",
+    "source_dept": "臺北市城市電能管理系統",
+    "gis_format": "",
+    "output_coordinate": "",
+    "is_geometry": 0,
+    "dataset_description": "臺北市太陽光電每小時發電功率占裝置容量百分比。valid_interval_count:0 無有效區間、1 僅一個區間有效、2 兩個區間皆有效。",
+    "etl_description": "每 5 分鐘以 API 當日 24 筆整表取代 default 表,並 append 進 history 表;昨日資料另補進 history,history 依 data_time 去重保留最新一筆。",
+    "sensitivity": "public"
+  }
+}
