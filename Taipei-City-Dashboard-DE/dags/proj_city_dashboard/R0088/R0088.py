@@ -71,7 +71,7 @@ def _R0088(**kwargs):
     for col in num_cols:
         data[col] = pd.to_numeric(data[col], errors="coerce")
     # time
-    data["data_time"] = data["updatetime"]
+    data["data_time"] = convert_str_to_time_format(data["updatetime"])
     # select columns
     ready_data = data[
         [
