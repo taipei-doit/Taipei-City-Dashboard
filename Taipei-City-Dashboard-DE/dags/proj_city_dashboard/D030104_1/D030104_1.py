@@ -10,6 +10,7 @@ def D030104_1(**kwargs):
     from sqlalchemy import create_engine
     from utils.extract_stage import download_file
     from utils.load_stage import (
+        is_data_time_loaded,
         save_dataframe_to_postgresql,
         update_lasttime_in_data_to_dataset_info,
     )
@@ -82,6 +83,11 @@ def D030104_1(**kwargs):
 
     # Load
     engine = create_engine(ready_data_db_uri)
+    lasttime_in_data = data["data_time"].max()
+    # 來源 UPDATETIME 沒變代表這份快照已寫過歷史表,只更新現表;
+    # 否則來源停更時每次排程都會把同一份資料再 append 進歷史表。
+    if is_data_time_loaded(engine, default_table, lasttime_in_data):
+        load_behavior = "replace"
     save_dataframe_to_postgresql(
         engine,
         data=ready_data,
@@ -89,7 +95,6 @@ def D030104_1(**kwargs):
         default_table=default_table,
         history_table=history_table,
     )
-    lasttime_in_data = data["data_time"].max()
     update_lasttime_in_data_to_dataset_info(engine, dag_id, lasttime_in_data)
 
 
