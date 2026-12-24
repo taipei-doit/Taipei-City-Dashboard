@@ -3,13 +3,14 @@ from operators.common_pipeline import CommonDag
 
 
 def D030104_1(**kwargs):
-    import json
+    import xml.etree.ElementTree as ET
 
     import pandas as pd
     from numpy import nan
     from sqlalchemy import create_engine
     from utils.extract_stage import download_file
     from utils.load_stage import (
+        is_data_time_loaded,
         save_dataframe_to_postgresql,
         update_lasttime_in_data_to_dataset_info,
     )
@@ -22,15 +23,17 @@ def D030104_1(**kwargs):
     load_behavior = dag_infos.get("load_behavior")
     default_table = dag_infos.get("ready_data_default_table")
     history_table = dag_infos.get("ready_data_history_table")
-    URL = "https://tcgbusfs.blob.core.windows.net/blobtcmsv/TCMSV_allavailable.json"
-    file_name = f"{dag_id}.json"
+    # 2026-12-24: 來源的 .json 自 2026-10-19 起不再更新,改讀同一來源持續更新的 .xml(欄位相同)
+    URL = "https://tcgbusfs.blob.core.windows.net/blobtcmsv/TCMSV_allavailable.xml"
+    file_name = f"{dag_id}.xml"
 
     # Extract
     local_file = download_file(file_name, URL, is_proxy=False)
-    with open(local_file) as json_file:
-        res = json.load(json_file)
-    raw_data = pd.DataFrame(res["data"]["park"])
-    update_time = res["data"]["UPDATETIME"]
+    root = ET.parse(local_file).getroot()
+    raw_data = pd.DataFrame(
+        [{col.tag: col.text for col in park} for park in root.iter("PARK")]
+    )
+    update_time = root.findtext("UPDATETIME")
 
     # Transfrom
     """
@@ -60,6 +63,9 @@ def D030104_1(**kwargs):
     data["standby_spot_count"] = 0
     # column type
     data["id"] = data["station_id"].astype(str)
+    # XML 的值都是字串,先轉數值
+    for col in ["available_car", "available_motor", "available_bus"]:
+        data[col] = pd.to_numeric(data[col], errors="coerce")
     # missing value
     data.loc[data["available_car"] == -9, "available_car"] = nan
     data.loc[data["available_motor"] == -9, "available_motor"] = nan
@@ -82,6 +88,11 @@ def D030104_1(**kwargs):
 
     # Load
     engine = create_engine(ready_data_db_uri)
+    lasttime_in_data = data["data_time"].max()
+    # 來源 UPDATETIME 沒變代表這份快照已寫過歷史表,只更新現表;
+    # 否則來源停更時每次排程都會把同一份資料再 append 進歷史表。
+    if is_data_time_loaded(engine, default_table, lasttime_in_data):
+        load_behavior = "replace"
     save_dataframe_to_postgresql(
         engine,
         data=ready_data,
@@ -89,7 +100,6 @@ def D030104_1(**kwargs):
         default_table=default_table,
         history_table=history_table,
     )
-    lasttime_in_data = data["data_time"].max()
     update_lasttime_in_data_to_dataset_info(engine, dag_id, lasttime_in_data)
 
 

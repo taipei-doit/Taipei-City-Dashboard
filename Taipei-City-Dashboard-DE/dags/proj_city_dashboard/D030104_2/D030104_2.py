@@ -3,12 +3,13 @@ from operators.common_pipeline import CommonDag
 
 
 def D030104_2(**kwargs):
-    import json
+    import xml.etree.ElementTree as ET
 
     import pandas as pd
     from sqlalchemy import create_engine
     from utils.extract_stage import download_file
     from utils.load_stage import (
+        is_data_time_loaded,
         save_geodataframe_to_postgresql,
         update_lasttime_in_data_to_dataset_info,
     )
@@ -23,17 +24,36 @@ def D030104_2(**kwargs):
     load_behavior = dag_infos.get("load_behavior")
     default_table = dag_infos.get("ready_data_default_table")
     history_table = dag_infos.get("ready_data_history_table")
-    URL = "https://tcgbusfs.blob.core.windows.net/blobtcmsv/TCMSV_alldesc.json"
+    # 2026-12-24: 來源的 .json 自 2026-10-19 起不再更新,改讀同一來源持續更新的 .xml(欄位相同)
+    URL = "https://tcgbusfs.blob.core.windows.net/blobtcmsv/TCMSV_alldesc.xml"
     GEOMETRY_TYPE = "Point"
-    file_name = f"{dag_id}.json"
+    file_name = f"{dag_id}.xml"
     FROM_CRS = 3826
 
     # Extract
     local_file = download_file(file_name, URL, is_proxy=False)
-    with open(local_file) as json_file:
-        res = json.load(json_file)
-    update_time = res["data"]["UPDATETIME"]
-    raw_data = pd.DataFrame(res["data"]["park"])
+    root = ET.parse(local_file).getroot()
+    update_time = root.findtext("UPDATETIME")
+
+    def nested_to_dict(elem):
+        # <EntranceCoord><EntrancecoordInfo>..</EntrancecoordInfo>..</EntranceCoord>
+        # → {"EntrancecoordInfo": [{..}, ..]},與原 JSON 的形狀相同;沒有子元素為 {}
+        out = {}
+        for child in elem:
+            out.setdefault(child.tag, []).append({c.tag: c.text or "" for c in child})
+        return out
+
+    NESTED_COLS = ("FareInfo", "EntranceCoord")
+    raw_data = pd.DataFrame(
+        [
+            {
+                # 空元素維持原 JSON 的空字串
+                col.tag: nested_to_dict(col) if col.tag in NESTED_COLS else col.text or ""
+                for col in park
+            }
+            for park in root.iter("PARK")
+        ]
+    )
 
     # Transfrom
     # colname
@@ -70,6 +90,8 @@ def D030104_2(**kwargs):
         "chargingstation": "charging_station",  # 充電站數
     }
     data = data.rename(columns=col_map)
+    # XML 來源沒有 totalbike(原 JSON 也一律為 0),預設為 0
+    data["total_bike"] = 0
     # define str columns
     data["station_id"] = data["station_id"].astype(str)
     data["fare_info"] = data["fare_info"].astype(str)
@@ -153,6 +175,11 @@ def D030104_2(**kwargs):
 
     # Load
     engine = create_engine(ready_data_db_uri)
+    lasttime_in_data = gdata["data_time"].max()
+    # 來源 UPDATETIME 沒變代表這份快照已寫過歷史表,只更新現表;
+    # 否則來源停更時每次排程都會把同一份資料再 append 進歷史表。
+    if is_data_time_loaded(engine, default_table, lasttime_in_data):
+        load_behavior = "replace"
     save_geodataframe_to_postgresql(
         engine,
         gdata=ready_data,
@@ -161,7 +188,6 @@ def D030104_2(**kwargs):
         history_table=history_table,
         geometry_type=GEOMETRY_TYPE,
     )
-    lasttime_in_data = gdata["data_time"].max()
     update_lasttime_in_data_to_dataset_info(engine, dag_id, lasttime_in_data)
 
 
