@@ -20,6 +20,30 @@ def _truncate_if_exists(conn, table: str):
         conn.execute(sa_text(f"TRUNCATE TABLE {table}"))
 
 
+def is_data_time_loaded(engine, table: str, data_time) -> bool:
+    """`table` 現有資料的最新 data_time 是否等於 `data_time`(表不存在或沒資料回傳 False)。
+
+    給 `current+history` 的 ETL 判斷「這份來源快照是否已載入過」。data_time 取自來源檔
+    更新時間的 ETL,來源停更時每次排程都會把同一份快照再 append 進歷史表。現表與歷史表
+    在同一個交易寫入,現表已是這個 data_time 就代表歷史表也寫過了,呼叫端可改用 `replace`。
+    查的是現表(一份快照的大小),不掃歷史表。
+    """
+    with engine.connect() as conn:
+        exists = conn.execute(
+            sa_text("SELECT to_regclass(:t)"), {"t": f"public.{table}"}
+        ).scalar()
+        if not exists:
+            return False
+        return bool(
+            conn.execute(
+                sa_text(
+                    f"SELECT max(data_time) = CAST(:t AS timestamptz) FROM {table}"
+                ),
+                {"t": str(data_time)},
+            ).scalar()
+        )
+
+
 def update_lasttime_in_data_to_dataset_info(
     engine, airflow_dag_id, lasttime_in_data=None
 ):
