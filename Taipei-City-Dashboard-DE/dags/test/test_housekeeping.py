@@ -1,6 +1,6 @@
 import os
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional
 
 import pytest
 
@@ -14,94 +14,58 @@ if DAGS_ROOT not in sys.path:
 from utils.housekeeping import (  # noqa: E402
     HousekeepingConfig,
     PostgresHousekeeper,
+    _config_from_dag_infos,
     _normalize_table_names,
     _parse_table_name,
 )
 
 
 class _StubResult:
-    def __init__(self, rows: List[Tuple[Any, ...]]):
-        self._rows = rows
+    def __init__(self, scalar=None, rowcount: int = 0):
+        self._scalar = scalar
+        self.rowcount = rowcount
 
-    def fetchall(self):
-        return self._rows
-
-    def fetchone(self):
-        return self._rows[0] if self._rows else None
-
-
-class _StubConn:
-    def __init__(
-        self,
-        *,
-        schema: str,
-        table: str,
-        existing_indexes: List[Tuple[str, str]],
-        index_exists: bool = False,
-        statements: Optional[List[str]] = None,
-    ):
-        self.schema = schema
-        self.table = table
-        self.existing_indexes = existing_indexes
-        self.index_exists = index_exists
-        self.statements = statements if statements is not None else []
-
-    def execute(self, clause, params: Optional[Dict[str, Any]] = None):
-        sql_text = getattr(clause, "text", None)
-        if sql_text is None:
-            sql_text = str(clause)
-        sql_text = " ".join(sql_text.split())
-
-        # Simulate pg_indexes lookup
-        if "FROM pg_indexes" in sql_text:
-            assert params == {"schema": self.schema, "table": self.table}
-            return _StubResult([(n, d) for (n, d) in self.existing_indexes])
-
-        # Simulate pg_class lookup
-        if "FROM pg_class" in sql_text and "relkind = 'i'" in sql_text:
-            assert params == {"schema": self.schema, "index": params["index"]}
-            return _StubResult([(1,)] if self.index_exists else [])
-
-        self.statements.append(sql_text)
-        return _StubResult([])
-
-
-class _BeginCtx:
-    def __init__(self, conn: _StubConn):
-        self._conn = conn
-
-    def __enter__(self):
-        return self._conn
-
-    def __exit__(self, exc_type, exc, tb):
-        return False
+    def scalar(self):
+        return self._scalar
 
 
 class _StubEngine:
-    def __init__(self, begin_conn: _StubConn, vacuum_statements: List[str]):
-        self._begin_conn = begin_conn
-        self._vacuum_statements = vacuum_statements
+    """Records every statement. `missing` tables do not exist; `broken` tables fail on DELETE."""
 
+    def __init__(self, deleted: int = 0, missing: Optional[List[str]] = None, broken: Optional[List[str]] = None):
+        self.deleted = deleted
+        self.missing = missing or []
+        self.broken = broken or []
+        self.statements: List[str] = []
+
+    # engine.begin() and engine.connect().execution_options(...) both hand back this object
     def begin(self):
-        return _BeginCtx(self._begin_conn)
+        return self
 
     def connect(self):
         return self
 
     def execution_options(self, **kwargs):
-        # Expect AUTOCOMMIT for VACUUM
+        assert kwargs == {"isolation_level": "AUTOCOMMIT"}
         return self
 
-    def execute(self, clause):
-        sql_text = getattr(clause, "text", None)
-        if sql_text is None:
-            sql_text = str(clause)
-        sql_text = " ".join(sql_text.split())
-        self._vacuum_statements.append(sql_text)
-        return _StubResult([])
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
 
     def close(self):
         return None
+
+    def execute(self, clause, params=None):
+        sql_text = " ".join(clause.text.split())
+        if "to_regclass" in sql_text:
+            return _StubResult(scalar=None if params["name"] in self.missing else params["name"])
+        self.statements.append(sql_text)
+        if sql_text.startswith("DELETE") and any(f"FROM {name} " in sql_text for name in self.broken):
+            raise RuntimeError("boom")
+        return _StubResult(rowcount=self.deleted)
 
 
 def test_parse_table_name_default_schema():
@@ -112,61 +76,68 @@ def test_parse_table_name_with_schema():
     assert _parse_table_name("custom.my_table") == ("custom", "my_table")
 
 
+def test_parse_table_name_rejects_unsafe_identifier():
+    with pytest.raises(ValueError):
+        _parse_table_name('t"; DROP TABLE x; --')
+
+
 def test_normalize_table_names():
     assert _normalize_table_names("t") == ["t"]
     assert _normalize_table_names(["t1", "", "t2"]) == ["t1", "t2"]
 
 
-def test_cleanup_preserves_existing_indexes_and_vacuum():
-    schema, table = "public", "t"
-    existing = [("idx_existing", f'CREATE INDEX "idx_existing" ON "{schema}"."{table}" ("x")')]
+def test_cleanup_deletes_expired_rows_in_place_then_vacuums():
+    engine = _StubEngine(deleted=42)
+    hk = PostgresHousekeeper(HousekeepingConfig(retention_months=6, max_delete_rows=1000))
 
-    statements: List[str] = []
-    vacuum_statements: List[str] = []
+    assert hk.cleanup_table(engine, "public.t") == 42
 
-    conn = _StubConn(schema=schema, table=table, existing_indexes=existing, statements=statements)
-    engine = _StubEngine(conn, vacuum_statements)
-
-    cfg = HousekeepingConfig(
-        retention_months=6,
-        time_column="data_time",
-        default_schema=schema,
-        create_index=True,
-        preserve_existing_indexes=True,
-        vacuum_analyze=True,
-    )
-    hk = PostgresHousekeeper(cfg)
-
-    processed = hk.cleanup_table(engine, f"{schema}.{table}")
-    assert processed == 1
-
-    create_index_sql = [s for s in statements if s.upper().startswith("CREATE INDEX")]
-    assert create_index_sql == ['CREATE INDEX "idx_existing" ON "public"."t" ("x")']
-
-    assert any(s.upper().startswith("VACUUM (ANALYZE)") for s in vacuum_statements)
+    delete_sql, vacuum_sql = engine.statements
+    assert delete_sql.startswith('DELETE FROM "public"."t" WHERE ctid = ANY')
+    assert "\"data_time\"::timestamptz < NOW() - INTERVAL '6 months'" in delete_sql
+    assert "LIMIT 1000" in delete_sql
+    assert vacuum_sql == 'VACUUM (ANALYZE) "public"."t"'
+    # The table is never rebuilt
+    assert not any(s.upper().startswith(("CREATE", "DROP", "ALTER", "LOCK")) for s in engine.statements)
 
 
-def test_cleanup_fallback_index_when_no_existing_indexes():
-    schema, table = "public", "t2"
+def test_cleanup_skips_vacuum_when_nothing_deleted():
+    engine = _StubEngine(deleted=0)
+    assert PostgresHousekeeper(HousekeepingConfig()).cleanup_table(engine, "t") == 0
+    assert len(engine.statements) == 1 and engine.statements[0].startswith("DELETE")
 
-    statements: List[str] = []
-    vacuum_statements: List[str] = []
 
-    conn = _StubConn(schema=schema, table=table, existing_indexes=[], statements=statements)
-    engine = _StubEngine(conn, vacuum_statements)
+def test_cleanup_skips_missing_table():
+    engine = _StubEngine(deleted=5, missing=['"public"."gone"'])
+    assert PostgresHousekeeper(HousekeepingConfig()).cleanup_table(engine, "gone") == 0
+    assert engine.statements == []
 
-    cfg = HousekeepingConfig(
-        retention_months=6,
-        time_column="data_time",
-        default_schema=schema,
-        create_index=True,
-        preserve_existing_indexes=True,
-        vacuum_analyze=False,
-    )
-    hk = PostgresHousekeeper(cfg)
 
-    processed = hk.cleanup_table(engine, f"{schema}.{table}")
-    assert processed == 1
+def test_cleanup_missing_table_raises_when_not_ignored():
+    engine = _StubEngine(missing=['"public"."gone"'])
+    with pytest.raises(ValueError):
+        PostgresHousekeeper(HousekeepingConfig(ignore_missing_table=False)).cleanup_table(engine, "gone")
 
-    create_index_sql = [s for s in statements if s.upper().startswith("CREATE INDEX")]
-    assert any("IF NOT EXISTS" in s.upper() for s in create_index_sql)
+
+def test_cleanup_tables_continues_after_a_failure_then_raises():
+    engine = _StubEngine(deleted=3, broken=['"public"."bad"'])
+    hk = PostgresHousekeeper(HousekeepingConfig(vacuum_analyze=False))
+
+    with pytest.raises(RuntimeError, match="bad"):
+        hk.cleanup_tables(engine, ["t1", "bad", "t2"])
+
+    deleted_from = [s.split(" WHERE")[0] for s in engine.statements]
+    assert deleted_from == ['DELETE FROM "public"."t1"', 'DELETE FROM "public"."bad"', 'DELETE FROM "public"."t2"']
+
+
+def test_config_from_dag_infos():
+    assert _config_from_dag_infos(None) == HousekeepingConfig()
+    cfg = _config_from_dag_infos({"housekeeping_retention_months": "3", "housekeeping_max_delete_rows": "10"})
+    assert (cfg.retention_months, cfg.max_delete_rows) == (3, 10)
+
+
+def test_invalid_config_is_rejected():
+    with pytest.raises(ValueError):
+        PostgresHousekeeper(HousekeepingConfig(max_delete_rows=0))
+    with pytest.raises(ValueError):
+        PostgresHousekeeper(HousekeepingConfig(retention_months=0))

@@ -30,7 +30,7 @@
     "output_coordinate": "",
     "is_geometry": 0,
     "dataset_description": "",
-    "etl_description": "housekeep history tables via swap-table retention",
+    "etl_description": "delete rows older than the retention period from history tables",
     "sensitivity": "public"
   }
 }
